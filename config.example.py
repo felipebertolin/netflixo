@@ -36,6 +36,13 @@ PORT = 8000
 # Troque pra "127.0.0.1" se quiser restringir so a este computador.
 HOST = "0.0.0.0"
 
+# -- Protecao por senha --
+# Se ACCESS_PASSWORD ficar vazio, o app abre sem login (uso local).
+# Defina uma senha pra exigir login ao expor o app online.
+# (Tambem pode ser definido pela variavel de ambiente ACCESS_PASSWORD.)
+ACCESS_USER = "admin"
+ACCESS_PASSWORD = ""
+
 # -- OpenSubtitles (opcional, pra fetch_subtitles.py) --
 # Pegue uma key gratis em https://www.opensubtitles.com/en/consumers
 # Deixe string vazia se nao for usar.

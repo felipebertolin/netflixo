@@ -18,12 +18,20 @@ Uso:
     python server.py
 """
 import http.server, socketserver, json, urllib.parse, urllib.request
-import urllib.error, time, sys, traceback
+import urllib.error, time, sys, traceback, os, base64, hmac
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
 
 from config import PORT, HOST, STATIC_DIR, IPTV_UA, DATA_DIR, REMOTE_SUBTITLES_URL
+import config as _config
+
+# -- Protecao por senha (HTTP Basic Auth) --
+# Ligada automaticamente se houver senha definida em config.py (ACCESS_PASSWORD)
+# ou na variavel de ambiente ACCESS_PASSWORD (util ao hospedar online).
+# Vazio = sem protecao (uso local).
+ACCESS_USER = os.environ.get("ACCESS_USER") or getattr(_config, "ACCESS_USER", "") or "admin"
+ACCESS_PASSWORD = os.environ.get("ACCESS_PASSWORD") or getattr(_config, "ACCESS_PASSWORD", "")
 from db import db, init_schema
 from ingest import normalize
 from stream_resolver import resolve
@@ -718,10 +726,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         sys.stderr.write(f"[{self.log_date_time_string()}] {self.command} {self.path[:100]}\n")
 
+    def _check_auth(self):
+        """Retorna True se liberado. Se houver senha configurada, exige
+        Basic Auth; senao envia 401 e retorna False."""
+        if not ACCESS_PASSWORD:
+            return True  # protecao desativada (uso local)
+        hdr = self.headers.get("Authorization", "")
+        if hdr.startswith("Basic "):
+            try:
+                user, _, pw = base64.b64decode(hdr[6:]).decode("utf-8", "replace").partition(":")
+                if hmac.compare_digest(pw, ACCESS_PASSWORD) and \
+                   hmac.compare_digest(user, ACCESS_USER):
+                    return True
+            except Exception:
+                pass
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Minha Netflix"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
     def _route(self, method):
         url = urllib.parse.urlparse(self.path)
         path = url.path
         qs = urllib.parse.parse_qs(url.query)
+
+        if not self._check_auth():
+            return
 
         try:
             # -- paginas --
