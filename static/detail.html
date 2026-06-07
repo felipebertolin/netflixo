@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Detalhe — Minha Netflix</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<header class="topnav">
+  <button class="nav-back" onclick="history.length > 1 ? history.back() : location.href='/'" title="Voltar">
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/>
+    </svg>
+  </button>
+  <a href="/" class="logo">MINHAFLIX</a>
+</header>
+
+<div id="content"><div class="loading">carregando…</div></div>
+
+<script src="/static/app.js"></script>
+<script>
+const id = qs("id");
+if (!id) location.href = "/";
+
+async function load() {
+  const item = await API.content(id);
+  if (item.error) {
+    document.getElementById("content").innerHTML =
+      '<div class="error-box">' + escapeHtml(item.error) + '</div>';
+    return;
+  }
+  render(item);
+}
+
+function render(item) {
+  const backdrop = item.backdrop_url || item.poster_url || "";
+  const ratingHtml = item.rating
+    ? `<span class="rating">★ ${Number(item.rating).toFixed(1)}</span>` : "";
+  const yearHtml = item.year ? `<span>${item.year}</span>` : "";
+  const groupHtml = item.group_title ? `<span>${escapeHtml(item.group_title)}</span>` : "";
+  const title = escapeHtml(item.tmdb_title || item.title);
+  const overview = escapeHtml(item.overview || "Sem sinopse disponível.");
+
+  const isSeries = item.kind === "series";
+
+  // para series: se tem episodio pendente -> "Continuar T1:E5"; senao "Comecar temporada"
+  let playLabel = isSeries ? "▶ Começar temporada" : "▶ Assistir";
+  let playHref;
+  if (isSeries && item.episodes && item.episodes.length) {
+    const hist = (item.history || []).find(h => h.episode_id && !h.completed);
+    if (hist) {
+      const ep = item.episodes.find(e => e.id == hist.episode_id);
+      if (ep) {
+        const epTag = `T${ep.season || 1}:E${String(ep.episode).padStart(2,"0")}`;
+        const suffix = ep.title ? ` — ${ep.title}` : "";
+        playLabel = `▶ Continuar ${epTag}${suffix}`;
+      }
+      playHref = `/player?id=${item.id}&episode=${hist.episode_id}`;
+    } else {
+      playHref = `/player?id=${item.id}&episode=${item.episodes[0].id}`;
+    }
+  } else {
+    playHref = `/player?id=${item.id}`;
+    // pra filme: "Continuar assistindo" se tem progresso
+    if (!isSeries) {
+      const hist = (item.history || []).find(h => !h.episode_id && !h.completed);
+      if (hist && hist.position > 20) {
+        const m = Math.floor(hist.position / 60);
+        playLabel = `▶ Continuar de ${m} min`;
+      }
+    }
+  }
+
+  // opcoes de qualidade: o mesmo filme pode estar no M3U em SD + 4K + etc.
+  // So vale como "escolha" se ha labels distintos depois do dedupe.
+  const versions = (item.versions || []);
+  const uniqueLabels = !isSeries
+    ? [...new Set(versions.map(versionLabel))]
+    : [];
+  const hasChoice = uniqueLabels.length >= 2;
+  const mainBtn = hasChoice
+    ? "" // quando tem escolha, nao mostra o Play principal (deixa o user escolher)
+    : `<a class="btn btn-play" href="${playHref}">${playLabel}</a>`;
+
+  const html = `
+    <section class="hero" style="background-image: url('${backdrop}')">
+      <div class="inner">
+        <h1>${title}</h1>
+        <div class="meta">
+          ${ratingHtml}
+          ${yearHtml}
+          ${groupHtml}
+          <span>${isSeries ? "Série" : item.kind === "live" ? "Ao Vivo" : "Filme"}</span>
+        </div>
+        <div class="overview">${overview}</div>
+        <div class="btns">
+          ${mainBtn}
+          <button class="btn btn-fav" id="fav-btn">♡ Minha lista</button>
+          <a class="btn btn-sec" href="/">Voltar</a>
+        </div>
+        ${hasChoice ? renderVersions(versions) : ""}
+      </div>
+    </section>
+    ${isSeries ? renderEpisodes(item) : ""}
+  `;
+  document.getElementById("content").innerHTML = html;
+}
+
+function versionLabel(v) {
+  const t = (v.title || "").toUpperCase();
+  if (/\[4K\]/.test(t)) return "4K";
+  if (/\[L\]/.test(t))  return "Legendado";
+  // sem tag explicita = qualidade padrao. group_title e categoria do M3U
+  // ("Infantil", "Oscar 2026"), nao qualidade, entao nao usamos aqui.
+  return "SD";
+}
+
+function renderVersions(versions) {
+  // dedupe por label: se M3U duplica (2x "Infantil" + 2x "4K"), mostra 1 de cada.
+  // Primeiro que aparecer ganha (ordem ja vem do backend: titulo mais curto primeiro).
+  const seen = new Set();
+  const unique = [];
+  for (const v of versions) {
+    const label = versionLabel(v);
+    if (seen.has(label)) continue;
+    seen.add(label);
+    unique.push({ ...v, _label: label });
+  }
+  if (unique.length < 2) return "";
+
+  const btns = unique.map(v => {
+    const is4k = /4K|HDR/.test(v._label.toUpperCase());
+    const cls = is4k ? "btn btn-play" : "btn btn-sec";
+    return `<a class="${cls}" href="/player?id=${v.id}">▶ ${escapeHtml(v._label)}</a>`;
+  }).join("");
+  return `
+    <div class="versions">
+      <div class="versions-label">Opções para assistir</div>
+      <div class="versions-btns">${btns}</div>
+    </div>
+  `;
+}
+
+function renderEpisodes(item) {
+  const eps = item.episodes || [];
+  if (!eps.length) return "";
+  const seasons = [...new Set(eps.map(e => e.season || 1))].sort((a,b) => a - b);
+  const first = seasons[0];
+
+  return `
+    <section class="episodes">
+      <h2>Episódios</h2>
+      <div class="season-picker" id="season-picker">
+        ${seasons.map(s =>
+          `<button data-season="${s}"${s === first ? ' class="active"':''}>Temporada ${s}</button>`
+        ).join("")}
+      </div>
+      <div class="ep-list" id="ep-list"></div>
+    </section>
+  `;
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target.matches(".season-picker button")) {
+    const season = Number(e.target.dataset.season);
+    document.querySelectorAll(".season-picker button").forEach(b => b.classList.remove("active"));
+    e.target.classList.add("active");
+    drawSeason(season);
+  }
+});
+
+let _item = null;
+async function load2() {
+  const [item, favs] = await Promise.all([API.content(id), API.favorites()]);
+  _item = item;
+  if (_item.error) {
+    document.getElementById("content").innerHTML =
+      '<div class="error-box">' + escapeHtml(_item.error) + '</div>';
+    return;
+  }
+  render(_item);
+  if (_item.kind === "series") {
+    const seasons = [...new Set((_item.episodes||[]).map(e => e.season || 1))].sort((a,b) => a - b);
+    if (seasons.length) drawSeason(seasons[0]);
+  }
+  wireFavorite(favs.some(f => String(f.id) === String(id)));
+}
+
+function wireFavorite(isFav) {
+  const btn = document.getElementById("fav-btn");
+  if (!btn) return;
+  function paint(on) {
+    btn.textContent = on ? "♥ Na minha lista" : "♡ Minha lista";
+    btn.classList.toggle("on", on);
+  }
+  let state = isFav;
+  paint(state);
+  btn.onclick = async () => {
+    state = !state;
+    paint(state);
+    if (state) await API.addFavorite(Number(id));
+    else       await API.removeFavorite(Number(id));
+  };
+}
+
+function drawSeason(s) {
+  const eps = (_item.episodes || []).filter(e => (e.season || 1) === s);
+  const list = document.getElementById("ep-list");
+  if (!list) return;
+  list.innerHTML = eps.map(ep => `
+    <a class="episode" href="/player?id=${_item.id}&episode=${ep.id}">
+      <div class="ep-num">${String(ep.episode).padStart(2,"0")}</div>
+      <div class="ep-title">${escapeHtml(ep.title || `Episódio ${ep.episode}`)}</div>
+      <div class="ep-play">▶</div>
+    </a>
+  `).join("");
+}
+
+load2();
+</script>
+</body>
+</html>

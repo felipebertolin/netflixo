@@ -1,0 +1,22 @@
+# Config com credenciais reais (use config.example.py como modelo)
+config.py
+
+# Dados locais: catalogo, playlist M3U (contem login), legendas baixadas
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Arquivos temporarios de verificacao
+_check_*.js
+
+# Editores / SO
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

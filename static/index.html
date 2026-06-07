@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Minha Netflix</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="logo">MINHAFLIX</div>
+  <nav>
+    <a href="#" data-kind="movie" class="active">Filmes</a>
+    <a href="#" data-kind="series">Séries</a>
+    <a href="#" data-kind="live">Ao Vivo</a>
+    <a href="#" data-kind="favorites">Minha Lista</a>
+  </nav>
+  <input type="text" class="search" id="search" placeholder="Buscar em tudo (filmes, séries, ao vivo)...">
+</header>
+
+<section class="section" id="continue-section" style="display:none">
+  <h2>Continue assistindo</h2>
+  <div class="grid" id="continue-grid"></div>
+</section>
+
+<section class="section" id="favorites-section" style="display:none">
+  <h2>Minha lista</h2>
+  <div class="grid" id="favorites-grid"></div>
+</section>
+
+<div id="rows-container"></div>
+
+<section class="section" id="flat-section" style="display:none">
+  <div class="toolbar">
+    <h2 id="flat-title" style="flex:1;font-size:20px;font-weight:700;margin:0"></h2>
+    <span class="spacer"></span>
+    <span id="result-count" style="color:#888; font-size:13px"></span>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="loading" id="loading" style="display:none">carregando…</div>
+  <div style="text-align:center; padding:24px">
+    <button class="btn btn-sec" id="load-more" style="display:none">Carregar mais</button>
+  </div>
+</section>
+
+<script src="/static/app.js"></script>
+<script>
+let state = {
+  kind: "movie", q: "", group: "", order: "rating",
+  genre: "", groupLike: "", flatTitle: "",
+  flat: false,              // quando true, mostra grid expandida (vem de "Mostrar mais")
+  flatSeedItems: null,      // primeiros 14 do row, pra mostrar instant ao expandir
+  rowsScrollY: 0,           // scroll Y salvo antes de entrar em flat, restaurado ao voltar
+  offset: 0, total: 0,
+};
+// Cache de rows por kind: evita re-fetch quando user volta do flat pra home.
+// Invalidado so quando a pagina recarrega.
+const rowsCache = new Map();
+// Qual kind esta atualmente renderizado no DOM (rowsWrap). Se for o mesmo,
+// nao precisa re-renderizar — so mostrar via syncLayout.
+let rowsRenderedFor = null;
+const PAGE = 60;
+
+const $ = (sel) => document.querySelector(sel);
+const grid = $("#grid");
+const loading = $("#loading");
+const loadMore = $("#load-more");
+const resultCount = $("#result-count");
+const rowsWrap = $("#rows-container");
+const flatSection = $("#flat-section");
+
+async function loadHistory() {
+  const h = await API.history(20);
+  const sec = $("#continue-section");
+  const g = $("#continue-grid");
+  g.innerHTML = "";
+  sec.dataset.hasItems = h.length ? "1" : "";
+  if (h.length === 0) { sec.style.display = "none"; return; }
+  if (state.kind !== "favorites" && !state.q) sec.style.display = "block";
+  for (const item of h) {
+    // Pra serie, sublinha "T1:E5 — Titulo do ep"
+    let epBadge = null;
+    if (item.season != null && item.episode != null) {
+      const ep = `T${item.season}:E${String(item.episode).padStart(2, "0")}`;
+      epBadge = item.ep_title ? `${ep} · ${item.ep_title}` : ep;
+    }
+    const card = cardEl({
+      id: item.content_id, title: item.title, tmdb_title: null,
+      year: item.year, rating: item.rating,
+      poster_url: item.poster_url, kind: item.kind,
+      position: item.position, duration: item.duration,
+    }, {
+      showProgress: true,
+      subtitle: epBadge,
+      onRemove: async (_it, node) => {
+        await API.deleteHistory({
+          content_id: item.content_id,
+          ...(item.episode_id ? { episode_id: item.episode_id } : {}),
+        });
+        node.remove();
+        if (!g.children.length) sec.style.display = "none";
+      },
+    });
+    g.appendChild(card);
+  }
+}
+
+async function loadFavorites() {
+  const favs = await API.favorites();
+  const sec = $("#favorites-section");
+  const g = $("#favorites-grid");
+  g.innerHTML = "";
+  sec.dataset.hasItems = favs.length ? "1" : "";
+  if (!favs.length) { sec.style.display = "none"; return; }
+  if (state.kind !== "favorites" && !state.q) sec.style.display = "block";
+  for (const item of favs) {
+    g.appendChild(cardEl(item, {
+      onRemove: async (_it, node) => {
+        await API.removeFavorite(item.id);
+        node.remove();
+        if (!g.children.length) sec.style.display = "none";
+      },
+    }));
+  }
+}
+
+async function loadGroups() {
+  const groups = await API.groups(state.kind);
+  const sel = $("#group-filter");
+  sel.innerHTML = '<option value="">Todos os grupos</option>';
+  for (const g of groups) {
+    const opt = document.createElement("option");
+    opt.value = g.group;
+    opt.textContent = `${g.group} (${g.count})`;
+    sel.appendChild(opt);
+  }
+}
+
+// Decide modo: "rows" (carrosseis por genero) quando default em kind normal e sem
+// busca/filtro; "flat" (grid plano) pra busca global, favoritos e "ver mais" de rows.
+function resolveMode() {
+  if (state.q) return "flat";                 // busca global
+  if (state.kind === "favorites") return "flat"; // minha lista
+  if (state.flat) return "flat";              // veio de "Mostrar mais"
+  return "rows";
+}
+
+function syncLayout() {
+  const mode = resolveMode();
+  // topo (continue + favoritos): so no mode "rows"
+  $("#continue-section").style.display =
+    (mode === "rows" && $("#continue-section").dataset.hasItems === "1") ? "block" : "none";
+  $("#favorites-section").style.display =
+    (mode === "rows" && $("#favorites-section").dataset.hasItems === "1") ? "block" : "none";
+
+  rowsWrap.style.display  = mode === "rows" ? "block" : "none";
+  flatSection.style.display = mode === "flat" ? "block" : "none";
+}
+
+async function loadRows() {
+  // Se o DOM ja esta populado pra esse kind, nao mexe — so deixar syncLayout
+  // fazer o display:block. Preserva scroll horizontal dos tracks, eventos,
+  // e evita qualquer flash visual.
+  if (rowsRenderedFor === state.kind && rowsWrap.children.length > 0) {
+    return;
+  }
+
+  let rows = rowsCache.get(state.kind);
+  if (!rows) {
+    rowsWrap.innerHTML = `<div class="loading">carregando…</div>`;
+    rows = await API.rows(state.kind);
+    rowsCache.set(state.kind, rows);
+  }
+  rowsWrap.innerHTML = "";
+  if (!rows || !rows.length) {
+    rowsWrap.innerHTML = `<div class="empty">Nada por aqui ainda.</div>`;
+    rowsRenderedFor = state.kind;
+    return;
+  }
+  for (const row of rows) rowsWrap.appendChild(rowEl(row));
+  rowsRenderedFor = state.kind;
+}
+
+function rowEl(row) {
+  const sec = document.createElement("section");
+  sec.className = "row-section";
+
+  const head = document.createElement("div");
+  head.className = "row-head";
+  head.innerHTML = `<h2 class="row-title">${escapeHtml(row.title)}</h2>`;
+  if (row.more) {
+    const more = document.createElement("button");
+    more.className = "row-more";
+    more.innerHTML = "Mostrar mais <span>›</span>";
+    more.onclick = () => expandRow(row);
+    head.appendChild(more);
+  }
+  sec.appendChild(head);
+
+  const track = document.createElement("div");
+  track.className = "row-track";
+  for (const it of row.items) track.appendChild(cardEl(it, { compact: true }));
+  sec.appendChild(track);
+
+  // setas de scroll (aparecem no hover)
+  const mkArrow = (dir) => {
+    const btn = document.createElement("button");
+    btn.className = `row-arrow row-arrow-${dir}`;
+    btn.innerHTML = dir === "left" ? "‹" : "›";
+    btn.onclick = () => track.scrollBy({ left: dir === "left" ? -600 : 600, behavior: "smooth" });
+    return btn;
+  };
+  sec.appendChild(mkArrow("left"));
+  sec.appendChild(mkArrow("right"));
+
+  return sec;
+}
+
+// Expande um row "inline": fade out dos outros, promove o row clicado ao topo,
+// pre-preenche a grid com os 14 items ja conhecidos, e pagina o restante.
+async function expandRow(row) {
+  // salva scroll atual pra restaurar ao voltar
+  state.rowsScrollY = window.scrollY;
+
+  state.flat = true;
+  state.kind      = (row.more && row.more.kind) || state.kind;
+  state.genre     = (row.more && row.more.genre) || "";
+  state.groupLike = (row.more && row.more.group_like) || "";
+  state.order     = (row.more && row.more.order) || "rating";
+  state.flatTitle = row.title;
+  state.flatSeedItems = row.items || [];
+  highlightNav();
+
+  // anima: rows atuais somem suavemente e entao troca pro flat
+  rowsWrap.classList.add("fading-out");
+  await new Promise(r => setTimeout(r, 180));
+  rowsWrap.classList.remove("fading-out");
+
+  // flat section comeca no topo (cards do row ja ficam la imediatos)
+  window.scrollTo({ top: 0, behavior: "auto" });
+  await loadPage(true);
+}
+
+// Volta do modo flat pra rows. Chamado pelo botao "‹ Voltar" e por popstate
+// (back do browser).
+async function leaveFlat() {
+  if (!state.flat) return;
+  const y = state.rowsScrollY || 0;
+  state.flat = false;
+  state.flatTitle = "";
+  state.flatSeedItems = null;
+  state.genre = "";
+  state.groupLike = "";
+  // garante que o loader do flat nao ficou visivel por acidente
+  loading.style.display = "none";
+  loadMore.style.display = "none";
+  await loadPage(true);
+  requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
+}
+
+
+async function loadFlat(reset = false) {
+  if (reset) { state.offset = 0; grid.innerHTML = ""; }
+  loadMore.style.display = "none";
+
+  // Cabecalho do flat: botao "voltar" (se vier de Mostrar mais) + titulo
+  const back = state.flat && state.flatTitle
+    ? `<button class="flat-back" id="flat-back">‹ Voltar</button>` : "";
+  const title =
+    state.flatTitle ? state.flatTitle :
+    state.kind === "favorites" ? "Minha lista" :
+    state.q ? `Resultados para "${state.q}"` : "Catálogo";
+  $("#flat-title").innerHTML = back + `<span>${escapeHtml(title)}</span>`;
+  if (state.flat) {
+    const b = document.getElementById("flat-back");
+    if (b) b.onclick = leaveFlat;
+  }
+
+  // Minha Lista: puxa do /api/favorites
+  if (state.kind === "favorites") {
+    const favs = await API.favorites();
+    resultCount.textContent = `${favs.length} item${favs.length === 1 ? "" : "s"}`;
+    const q = state.q.toLowerCase();
+    const filtered = q ? favs.filter(f =>
+      (f.title || "").toLowerCase().includes(q) ||
+      (f.tmdb_title || "").toLowerCase().includes(q)
+    ) : favs;
+    if (!filtered.length) {
+      grid.innerHTML = `<div class="empty">Nada aqui${q ? " pra essa busca" : ""}. Toque ♡ num filme ou série pra adicionar.</div>`;
+    } else {
+      for (const item of filtered) grid.appendChild(cardEl(item, { showKind: true }));
+    }
+    return;
+  }
+
+  // Pre-preenche com os items do row ja conhecidos (aparece instantaneo, sem
+  // piscar loading). Depois pagina o resto do /api/list começando do offset
+  // igual ao numero de seed items.
+  let skipSeed = 0;
+  if (reset && state.flatSeedItems && state.flatSeedItems.length) {
+    for (const item of state.flatSeedItems) grid.appendChild(cardEl(item));
+    skipSeed = state.flatSeedItems.length;
+    state.offset = skipSeed;
+    state.flatSeedItems = null;  // usado so no primeiro reset
+  }
+
+  loading.style.display = "block";
+
+  const useKind = state.q ? "all" : state.kind;
+  const params = {
+    kind: useKind, q: state.q, group: state.group,
+    order: state.order, limit: PAGE, offset: state.offset,
+  };
+  if (state.genre)     params.genre      = state.genre;
+  if (state.groupLike) params.group_like = state.groupLike;
+
+  const r = await API.list(params);
+  loading.style.display = "none";
+  state.total = r.total;
+  resultCount.textContent = `${r.total.toLocaleString("pt-BR")} resultados`;
+  const showKind = useKind === "all";
+  // Evita duplicar items que ja vieram no seed: filtra pelo id.
+  const seenIds = skipSeed
+    ? new Set([...grid.querySelectorAll(".card")].map(a => a.href.match(/id=(\d+)/)?.[1]))
+    : null;
+  for (const item of r.items) {
+    if (seenIds && seenIds.has(String(item.id))) continue;
+    grid.appendChild(cardEl(item, { showKind }));
+  }
+  state.offset += r.items.length;
+  if (state.offset < state.total) loadMore.style.display = "inline-flex";
+}
+
+// Entry point: decide entre rows e flat
+async function loadPage(reset = false) {
+  syncLayout();
+  const mode = resolveMode();
+  if (mode === "rows") {
+    await loadRows();
+  } else {
+    await loadFlat(reset);
+  }
+}
+
+function highlightNav() {
+  document.querySelectorAll(".topnav nav a").forEach(a => {
+    a.classList.toggle("active", a.dataset.kind === state.kind);
+  });
+}
+
+// -- nav --
+document.querySelectorAll(".topnav nav a").forEach(a => {
+  a.addEventListener("click", (e) => {
+    e.preventDefault();
+    const newKind = a.dataset.kind;
+    // Troca de kind = re-render obrigatorio dos rows
+    if (newKind !== state.kind) rowsRenderedFor = null;
+    state.kind = newKind;
+    state.group = "";
+    state.genre = "";
+    state.groupLike = "";
+    state.flatTitle = "";
+    state.flat = false;
+    state.flatSeedItems = null;
+    state.rowsScrollY = 0;     // troca de aba = scroll volta pro topo
+    state.order = "rating";
+    loading.style.display = "none";
+    loadMore.style.display = "none";
+    highlightNav();
+    loadPage(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+});
+
+// -- busca com debounce --
+let searchTimer;
+$("#search").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.q = e.target.value.trim();
+    // quando busca, sempre volta ao grid flat (limpa filtros de genero)
+    state.genre = "";
+    state.groupLike = "";
+    state.flatTitle = "";
+    loadPage(true);
+  }, 350);
+});
+
+loadMore.addEventListener("click", () => loadFlat(false));
+
+// init
+loadHistory();
+loadFavorites();
+loadPage(true);
+</script>
+</body>
+</html>
