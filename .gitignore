@@ -4,6 +4,9 @@ config.py
 # Dados locais: catalogo, playlist M3U (contem login), legendas baixadas
 data/
 
+# Env do deploy com segredos (use o .example como modelo)
+deploy/*.env
+
 # Python
 __pycache__/
 *.py[cod]

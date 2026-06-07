@@ -1,0 +1,12 @@
+# Caddy: HTTPS automatico (Let's Encrypt) + proxy reverso pro app.
+# Troque o dominio pelo seu (ex: DuckDNS gratis). O app deve rodar com
+# HOST=127.0.0.1 PORT=8000 quando usar o Caddy na frente.
+#
+# Instalar e usar:
+#   sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
+#   sudo systemctl restart caddy
+#
+SEU_DOMINIO.duckdns.org {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8000
+}

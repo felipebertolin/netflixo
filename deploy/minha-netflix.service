@@ -1,0 +1,16 @@
+[Unit]
+Description=Minha Netflix (cliente IPTV)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/minha-netflix
+EnvironmentFile=/home/ubuntu/minha-netflix/deploy/minha-netflix.env
+ExecStart=/usr/bin/python3 server.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
